@@ -1,0 +1,104 @@
+name: CI / CD — PulseReel
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  STORAGE_PROVIDER: local
+  AUTH_SECRET: ci-test-secret-key-minimum-32-characters-long-pulsereel
+  NEXT_PUBLIC_APP_URL: http://127.0.0.1:3100
+
+jobs:
+  lint-and-types:
+    name: Lint & Type-Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm run lint
+
+  integration-and-security:
+    name: Integration & OWASP Security Tests
+    runs-on: ubuntu-latest
+    needs: lint-and-types
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: pulsereel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgrespassword@127.0.0.1:5432/pulsereel_test
+      DIRECT_URL: postgresql://postgres:postgrespassword@127.0.0.1:5432/pulsereel_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - run: npm run test:integration
+      - run: npm run test:security
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+
+  e2e:
+    name: Functional E2E (Playwright)
+    runs-on: ubuntu-latest
+    needs: lint-and-types
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: pulsereel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgrespassword@127.0.0.1:5432/pulsereel_test
+      DIRECT_URL: postgresql://postgres:postgrespassword@127.0.0.1:5432/pulsereel_test
+      SEED_SKIP_BLOB: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run db:migrate
+      - run: npm run db:seed
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
